@@ -150,6 +150,11 @@
     <p class="fine">Need a change after approving? Call <a href="tel:+19512728600">(951) 272-8600</a>, Monday–Friday, 6 AM–5 PM Pacific.</p>
   </div>
 
+  <div id="v-tap" class="card narrow center hidden">
+    <h2 style="color:var(--ink);font-size:21px">Your yearbook proof is ready</h2>
+    <div class="actions"><button class="primary" id="btn-tap">Show my yearbook proof</button></div>
+  </div>
+
   <div id="v-msg" class="card narrow center hidden">
     <h2 id="msg-title" style="color:var(--ink);font-size:21px"></h2>
     <p id="msg-body" class="fine" style="font-size:16px"></p>
@@ -168,11 +173,12 @@
   var PRESET_ID = (q.get('id') || '').replace(/[^A-Za-z0-9-]/g, '').slice(0, 40);
   var state = null;
   var justApproved = false;
+  var loggedMissing = false;
   var device = (window.innerWidth < 760 || /Mobi|Android|iPhone/i.test(navigator.userAgent)) ? 'phone' : 'computer';
 
   function $(id) { return document.getElementById(id); }
   function show(id) {
-    ['v-loading','v-login','v-proof','v-edit','v-done','v-msg'].forEach(function (v) { $(v).classList.toggle('hidden', v !== id); });
+    ['v-loading','v-login','v-proof','v-edit','v-done','v-tap','v-msg'].forEach(function (v) { $(v).classList.toggle('hidden', v !== id); });
     window.scrollTo(0, 0);
   }
   function banner(el, kind, text) { el.className = 'banner ' + kind; el.textContent = text; el.classList.toggle('hidden', !text); }
@@ -210,8 +216,16 @@
     not_configured: "This page is being set up. Please try again later."
   };
 
+  // Email/link security scanners open every link within a minute of sending and never approve.
+  // For those exact browser signatures, wait for a real tap instead of loading the proof automatically,
+  // so scanners don't use up Retool workflow runs. A real person with the same browser just taps once.
+  var SCANNER_UA = [
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36',
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+  ];
   function start() {
-    if (TOKEN) { resolve({ token: TOKEN }); }
+    if (TOKEN && SCANNER_UA.indexOf(navigator.userAgent) >= 0) { show('v-tap'); }
+    else if (TOKEN) { resolve({ token: TOKEN }); }
     else { if (PRESET_ID) $('in-id').value = PRESET_ID; show('v-login'); }
   }
 
@@ -271,7 +285,7 @@
     if (missing.length) banner($('proof-msg'), 'warn', 'Please add your ' + missing.map(function (x) { return x[0]; }).join(' and ') + ' before approving. Tap "I need to change something".');
     else banner($('proof-msg'), 'ok', '');
     $('btn-approve').disabled = missing.length > 0;
-    if (missing.length) logEv('approve_blocked', 'missing_on_proof', missing.map(function (x) { return x[0]; }).join(', '));
+    if (missing.length && !loggedMissing) { loggedMissing = true; logEv('approve_blocked', 'missing_on_proof', missing.map(function (x) { return x[0]; }).join(', ')); }
     show('v-proof');
   }
 
@@ -306,13 +320,15 @@
     call('proofSave', a, function (res) {
       $('btn-save').disabled = false;
       if (!res || !res.ok) { banner($('edit-msg'), 'err', ERR[res && res.error] || ERR.server); logEv('approve_error', 'save_' + ((res && res.error) || 'server'), res && res.detail ? String(res.detail) : ''); return; }
-      resolve({ token: TOKEN });
+      // Show what was just saved without another round trip (each call is a billed Retool run).
+      state.first_name = a.first_name; state.middle_name = a.middle_name; state.last_name = a.last_name;
+      (state.fields || []).forEach(function (f) { if (fields.hasOwnProperty(f.name)) f.value = fields[f.name]; });
+      render();
     });
   }
 
   function approve() {
     $('btn-approve').disabled = true; $('btn-edit').disabled = true;
-    logEv('approve_clicked', '');
     var a = base(); a.token = TOKEN;
     call('proofApprove', a, function (res) {
       $('btn-approve').disabled = false; $('btn-edit').disabled = false;
@@ -324,7 +340,11 @@
           (res && res.missing ? res.missing.join(', ') : '') + (res && res.detail ? ' ' + res.detail : ''));
         return;
       }
-      resolve({ token: TOKEN });
+      // Approved: show the confirmation without another round trip (each call is a billed Retool run).
+      state.status = 'approved';
+      state.approved_at = res.approved_at || new Date().toISOString();
+      state.approved_on = res.approved_on || device;
+      render();
     });
   }
 
@@ -338,6 +358,7 @@
   $('btn-edit').onclick = openEdit;
   $('btn-cancel').onclick = function () { show('v-proof'); };
   $('btn-save').onclick = save;
+  $('btn-tap').onclick = function () { resolve({ token: TOKEN }); };
   $('btn-reload').onclick = function () { resolve({ token: TOKEN }); };
   start();
 </script>
