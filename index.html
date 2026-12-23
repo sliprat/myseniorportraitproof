@@ -55,6 +55,9 @@
   input[type=text], select { width:100%; font-family:inherit; font-size:17px; padding:12px; border:1px solid #c9d2d5; border-radius:8px; background:#fff; color:var(--ink); }
   input:focus, select:focus { outline:2px solid var(--teal); border-color:var(--teal); }
   .desc { font-size:13px; color:var(--muted); margin-top:4px; }
+  .addbox { border:2px solid var(--yellow); background:#fffaf0; border-radius:12px; padding:4px 16px 16px; margin-top:20px; }
+  .addbox label { color:var(--ink); font-weight:600; font-size:16px; }
+  .addbox .banner { margin:14px 0 0; }
   .narrow { max-width:520px; margin:0 auto; }
   .center { text-align:center; }
   .check { width:64px; height:64px; border-radius:50%; background:var(--teal); color:#fff; font-size:36px; display:flex; align-items:center; justify-content:center; margin:0 auto 12px; }
@@ -113,8 +116,12 @@
       <div>
         <h2>Your information as it will appear in the yearbook</h2>
         <dl id="proof-data"></dl>
+        <div id="add-box" class="addbox hidden">
+          <div id="add-fields"></div>
+          <div id="add-msg" class="banner err hidden"></div>
+        </div>
         <div class="actions">
-          <button class="primary" id="btn-approve">This is me — my photo and information are correct</button>
+          <button class="primary" id="btn-approve">Approve — my photo and information are correct</button>
           <button class="secondary" id="btn-edit">I need to change something</button>
         </div>
         <p class="fine">The information you approve is sent to your school's yearbook staff, who decide how much of it appears in the book.</p>
@@ -137,7 +144,8 @@
     <input id="ed-last" type="text" autocomplete="family-name">
     <div id="ed-fields"></div>
     <div class="actions">
-      <button class="primary" id="btn-save">Save and review</button>
+      <button class="primary" id="btn-save-approve">Save and approve — my photo and information are correct</button>
+      <button class="secondary" id="btn-save">Save without approving yet</button>
       <button class="secondary" id="btn-cancel">Cancel</button>
     </div>
   </div>
@@ -183,6 +191,7 @@
   }
   function banner(el, kind, text) { el.className = 'banner ' + kind; el.textContent = text; el.classList.toggle('hidden', !text); }
   function esc(s) { var d = document.createElement('div'); d.textContent = s == null ? '' : s; return d.innerHTML; }
+  function escAttr(s) { return esc(s).replace(/"/g, '&quot;'); }
   function base() { return { device: device, ua: navigator.userAgent }; }
   function call(fn, args, done) {
     // text/plain keeps this a "simple" request, so no CORS preflight is needed.
@@ -251,7 +260,7 @@
     el.innerHTML = rows(r).map(function (x) {
       var empty = !x[1];
       if (empty && (x[0] === 'Middle name' || x[2] === false)) return '<dt>' + esc(x[0]) + '</dt><dd style="font-weight:400;color:var(--muted)">—</dd>';
-      return '<dt>' + esc(x[0]) + '</dt><dd class="' + (empty && x[2] !== false ? 'empty' : '') + '">' + (empty ? 'Missing — please add' : esc(x[1])) + '</dd>';
+      return '<dt>' + esc(x[0]) + '</dt><dd class="' + (empty && x[2] !== false ? 'empty' : '') + '">' + (empty ? 'Missing — please add below' : esc(x[1])) + '</dd>';
     }).join('');
   }
 
@@ -281,70 +290,147 @@
     $('photo').src = r.image_url || '';
     fillDl($('proof-data'), r);
     $('letters-big').textContent = (r.last_name || '').replace(/[^A-Za-z]/g, '').slice(0, 3).replace(/^(.)(.*)$/, function (m, a, b) { return a.toUpperCase() + b.toLowerCase(); });
-    var missing = rows(r).filter(function (x) { return !x[1] && x[0] !== 'Middle name' && x[2] !== false; });
-    if (missing.length) banner($('proof-msg'), 'warn', 'Please add your ' + missing.map(function (x) { return x[0]; }).join(' and ') + ' before approving. Tap "I need to change something".');
-    else banner($('proof-msg'), 'ok', '');
-    $('btn-approve').disabled = missing.length > 0;
-    if (missing.length && !loggedMissing) { loggedMissing = true; logEv('approve_blocked', 'missing_on_proof', missing.map(function (x) { return x[0]; }).join(', ')); }
+    renderMissing(r);
     show('v-proof');
+  }
+
+  // Everything the student can edit, as a list: the three name parts, then the school's own fields.
+  function editable(r) {
+    return [{ key: 'first_name', name: 'First name', value: r.first_name, required: true },
+            { key: 'middle_name', name: 'Middle name', value: r.middle_name, required: false },
+            { key: 'last_name', name: 'Last name', value: r.last_name, required: true }]
+      .concat((r.fields || []).map(function (f) {
+        return { field: f.name, name: f.name, value: f.value, required: !!f.required, options: f.options, description: f.description };
+      }));
+  }
+  function txt(v) { return (v == null ? '' : String(v)).trim(); }
+  function inputHtml(id, f, value) {
+    var html;
+    if (f.options && f.options.length) {
+      html = '<select id="' + id + '"><option value="">Choose…</option>' + f.options.map(function (o) {
+        return '<option' + (o === value ? ' selected' : '') + '>' + esc(o) + '</option>';
+      }).join('') + '</select>';
+    } else {
+      html = '<input id="' + id + '" type="text" value="' + escAttr(value) + '">';
+    }
+    if (f.description) html += '<div class="desc">' + esc(f.description) + '</div>';
+    return html;
+  }
+
+  // Required details that are blank get a box right above the Approve button,
+  // so the student can fill them in and approve with one tap.
+  var missingNow = [];
+  function renderMissing(r) {
+    missingNow = editable(r).filter(function (f) { return f.required && !txt(f.value); });
+    $('add-fields').innerHTML = missingNow.map(function (f, i) {
+      return '<label for="add-f' + i + '">Add your ' + esc(f.name) + '</label>' + inputHtml('add-f' + i, f, '');
+    }).join('');
+    $('add-box').classList.toggle('hidden', !missingNow.length);
+    banner($('add-msg'), 'err', '');
+    var names = missingNow.map(function (f) { return f.name; });
+    if (names.length) banner($('proof-msg'), 'warn', 'Your ' + names.join(' and ') + (names.length > 1 ? ' are' : ' is') + ' missing. Add it below, then tap "Save and approve".');
+    else banner($('proof-msg'), 'ok', '');
+    $('btn-approve').textContent = (names.length ? 'Save and approve' : 'Approve') + ' — my photo and information are correct';
+    if (names.length && !loggedMissing) { loggedMissing = true; logEv('approve_blocked', 'missing_on_proof', names.join(', ')); }
   }
 
   function openEdit() {
     var r = state;
-    $('ed-first').value = r.first_name; $('ed-middle').value = r.middle_name; $('ed-last').value = r.last_name;
-    var html = '';
-    (r.fields || []).forEach(function (f, i) {
-      html += '<label for="ed-f' + i + '">' + esc(f.name) + (f.required ? '' : ' (optional)') + '</label>';
-      if (f.options && f.options.length) {
-        html += '<select id="ed-f' + i + '"><option value="">Choose…</option>' + f.options.map(function (o) {
-          return '<option' + (o === f.value ? ' selected' : '') + '>' + esc(o) + '</option>';
-        }).join('') + '</select>';
-      } else {
-        html += '<input id="ed-f' + i + '" type="text" value="' + esc(f.value) + '">';
-      }
-      if (f.description) html += '<div class="desc">' + esc(f.description) + '</div>';
-    });
-    $('ed-fields').innerHTML = html;
+    // Keep anything already typed in the missing-details box.
+    var typed = {};
+    missingNow.forEach(function (f, i) { typed[f.name] = $('add-f' + i).value; });
+    function val(name, v) { return txt(typed[name]) || (v == null ? '' : v); }
+    $('ed-first').value = val('First name', r.first_name); $('ed-middle').value = r.middle_name || ''; $('ed-last').value = val('Last name', r.last_name);
+    $('ed-fields').innerHTML = (r.fields || []).map(function (f, i) {
+      return '<label for="ed-f' + i + '">' + esc(f.name) + (f.required ? '' : ' (optional)') + '</label>' + inputHtml('ed-f' + i, f, val(f.name, f.value));
+    }).join('');
     banner($('edit-msg'), 'err', '');
     show('v-edit');
   }
 
-  function save() {
-    var r = state, fields = {};
-    if (!$('ed-first').value.trim() || !$('ed-last').value.trim()) { banner($('edit-msg'), 'err', ERR.name_required); logEv('approve_blocked', 'edit_name_required'); return; }
-    var miss = [];
-    (r.fields || []).forEach(function (f, i) { fields[f.name] = $('ed-f' + i).value; if (f.required && !fields[f.name]) miss.push(f.name); });
-    if (miss.length) { banner($('edit-msg'), 'err', 'Please choose your ' + miss.join(', ') + '.'); logEv('approve_blocked', 'edit_missing_field', miss.join(', ')); return; }
-    $('btn-save').disabled = true;
-    var a = base(); a.token = TOKEN; a.first_name = $('ed-first').value; a.middle_name = $('ed-middle').value; a.last_name = $('ed-last').value; a.fields = fields;
+  // Locks every button while a save or approval is running, and says so on the one that was tapped.
+  var BUTTONS = ['btn-approve', 'btn-edit', 'btn-save-approve', 'btn-save', 'btn-cancel', 'btn-reload'];
+  function busy(id, text) {
+    var b = $(id), label = b.textContent;
+    b.textContent = text;
+    BUTTONS.forEach(function (x) { $(x).disabled = true; });
+    return function () { b.textContent = label; BUTTONS.forEach(function (x) { $(x).disabled = false; }); };
+  }
+  function fail(el, text) { banner(el, 'err', text); el.scrollIntoView({ block: 'center' }); }
+
+  // Saves the given details (only if something changed), then calls next(true) or next(false).
+  function saveDetails(v, msgEl, next) {
+    var changed = editable(state).some(function (f) { return txt(f.value) !== txt(f.key ? v[f.key] : v.fields[f.field]); });
+    if (!changed) { next(true); return; }
+    var a = base(); a.token = TOKEN; a.first_name = v.first_name; a.middle_name = v.middle_name; a.last_name = v.last_name; a.fields = v.fields;
     call('proofSave', a, function (res) {
-      $('btn-save').disabled = false;
-      if (!res || !res.ok) { banner($('edit-msg'), 'err', ERR[res && res.error] || ERR.server); logEv('approve_error', 'save_' + ((res && res.error) || 'server'), res && res.detail ? String(res.detail) : ''); return; }
+      if (!res || !res.ok) {
+        fail(msgEl, ERR[res && res.error] || ERR.server);
+        logEv('approve_error', 'save_' + ((res && res.error) || 'server'), res && res.detail ? String(res.detail) : '');
+        next(false); return;
+      }
       // Show what was just saved without another round trip (each call is a billed Retool run).
-      state.first_name = a.first_name; state.middle_name = a.middle_name; state.last_name = a.last_name;
-      (state.fields || []).forEach(function (f) { if (fields.hasOwnProperty(f.name)) f.value = fields[f.name]; });
-      render();
+      state.first_name = v.first_name; state.middle_name = v.middle_name; state.last_name = v.last_name;
+      (state.fields || []).forEach(function (f) { if (v.fields.hasOwnProperty(f.name)) f.value = v.fields[f.name]; });
+      next(true, true);
     });
   }
 
-  function approve() {
-    $('btn-approve').disabled = true; $('btn-edit').disabled = true;
+  // Records the approval of what is stored. Only ever called after saveDetails reports success.
+  function sendApproval(savedFirst, done) {
     var a = base(); a.token = TOKEN;
     call('proofApprove', a, function (res) {
-      $('btn-approve').disabled = false; $('btn-edit').disabled = false;
-      if (res && res.ok) justApproved = true;
+      done();
       if (!res || !res.ok) {
-        banner($('proof-msg'), 'err', ERR[res && res.error] || ERR.server);
         var err = (res && res.error) || 'server';
+        render();
+        fail($('proof-msg'), savedFirst && (err === 'server' || !ERR[err])
+          ? 'Your changes are saved, but your approval did not go through. Please tap "Approve" again.'
+          : (ERR[err] || ERR.server));
         logEv(err === 'missing_fields' || err === 'name_required' ? 'approve_blocked' : 'approve_error', 'approve_' + err,
           (res && res.missing ? res.missing.join(', ') : '') + (res && res.detail ? ' ' + res.detail : ''));
         return;
       }
       // Approved: show the confirmation without another round trip (each call is a billed Retool run).
+      justApproved = true;
       state.status = 'approved';
       state.approved_at = res.approved_at || new Date().toISOString();
       state.approved_on = res.approved_on || device;
       render();
+    });
+  }
+
+  // The button on the proof itself: saves any missing details typed there, then approves.
+  function approve() {
+    var v = { first_name: txt(state.first_name), middle_name: txt(state.middle_name), last_name: txt(state.last_name), fields: {} };
+    (state.fields || []).forEach(function (f) { v.fields[f.name] = f.value == null ? '' : f.value; });
+    var blank = [], firstBlank = null;
+    missingNow.forEach(function (f, i) {
+      var x = txt($('add-f' + i).value);
+      if (!x) { blank.push(f.name); firstBlank = firstBlank || $('add-f' + i); }
+      if (f.key) v[f.key] = x; else v.fields[f.field] = x;
+    });
+    if (blank.length) { banner($('add-msg'), 'err', 'Please add your ' + blank.join(' and ') + ' before approving.'); firstBlank.focus(); return; }
+    banner($('add-msg'), 'err', '');
+    var done = busy('btn-approve', missingNow.length ? 'Saving and approving, please wait…' : 'Approving, please wait…');
+    saveDetails(v, $('add-msg'), function (ok, saved) { if (ok) sendApproval(saved, done); else done(); });
+  }
+
+  // The two save buttons on the change screen.
+  function saveEdit(thenApprove) {
+    var v = { first_name: txt($('ed-first').value), middle_name: txt($('ed-middle').value), last_name: txt($('ed-last').value), fields: {} };
+    if (!v.first_name || !v.last_name) { fail($('edit-msg'), ERR.name_required); logEv('approve_blocked', 'edit_name_required'); return; }
+    var miss = [];
+    (state.fields || []).forEach(function (f, i) { v.fields[f.name] = txt($('ed-f' + i).value); if (f.required && !v.fields[f.name]) miss.push(f.name); });
+    if (miss.length) { fail($('edit-msg'), 'Please add your ' + miss.join(' and ') + '.'); logEv('approve_blocked', 'edit_missing_field', miss.join(', ')); return; }
+    banner($('edit-msg'), 'err', '');
+    var done = busy(thenApprove ? 'btn-save-approve' : 'btn-save', thenApprove ? 'Saving and approving, please wait…' : 'Saving, please wait…');
+    saveDetails(v, $('edit-msg'), function (ok, saved) {
+      if (ok && thenApprove) { sendApproval(saved, done); return; }
+      done();
+      if (!ok) return;
+      render();
+      banner($('proof-msg'), 'warn', 'Your information is saved, but not approved yet. When everything looks right, tap "Approve" below.');
     });
   }
 
@@ -357,7 +443,8 @@
   $('btn-approve').onclick = approve;
   $('btn-edit').onclick = openEdit;
   $('btn-cancel').onclick = function () { show('v-proof'); };
-  $('btn-save').onclick = save;
+  $('btn-save-approve').onclick = function () { saveEdit(true); };
+  $('btn-save').onclick = function () { saveEdit(false); };
   $('btn-tap').onclick = function () { resolve({ token: TOKEN }); };
   $('btn-reload').onclick = function () { resolve({ token: TOKEN }); };
   start();
